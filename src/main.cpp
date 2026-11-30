@@ -8,12 +8,19 @@
 
 #include "sequence.hpp"
 #include "polisher.hpp"
+#include "kd_budget.hpp"
 #ifdef CUDA_ENABLED
 #include "cuda/cudapolisher.hpp"
 #endif
 
+static const int32_t OPT_MEMORY_BUDGET = 10002;
+static const int32_t OPT_DOCTOR = 10003;
+static const int32_t OPT_JSON = 10004;
+
+#ifdef CUDA_ENABLED
 static const int32_t CUDAALIGNER_INPUT_CODE = 10000;
 static const int32_t CUDAALIGNER_BAND_WIDTH_INPUT_CODE = 10001;
+#endif
 
 static struct option options[] = {
     {"include-unpolished", no_argument, 0, 'u'},
@@ -26,6 +33,9 @@ static struct option options[] = {
     {"mismatch", required_argument, 0, 'x'},
     {"gap", required_argument, 0, 'g'},
     {"threads", required_argument, 0, 't'},
+    {"memory-budget", required_argument, 0, OPT_MEMORY_BUDGET},
+    {"doctor", no_argument, 0, OPT_DOCTOR},
+    {"json", no_argument, 0, OPT_JSON},
     {"version", no_argument, 0, 'v'},
     {"help", no_argument, 0, 'h'},
 #ifdef CUDA_ENABLED
@@ -44,6 +54,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> input_paths;
 
     uint32_t window_length = 500;
+    bool window_explicit = false;
     double quality_threshold = 10.0;
     double error_threshold = 0.3;
     bool trim = true;
@@ -56,12 +67,16 @@ int main(int argc, char** argv) {
     bool drop_unpolished_sequences = true;
     uint32_t num_threads = 1;
 
+    std::string memory_budget_raw;
+    bool run_doctor = false;
+    bool doctor_json = false;
+
     uint32_t cudapoa_batches = 0;
     uint32_t cudaaligner_batches = 0;
     uint32_t cudaaligner_band_width = 0;
     bool cuda_banded_alignment = false;
 
-    std::string optstring = "ufw:q:e:m:x:g:t:h";
+    std::string optstring = "ufw:q:e:Tm:x:g:t:vh";
 #ifdef CUDA_ENABLED
     optstring += "bc::";
 #endif
@@ -77,6 +92,7 @@ int main(int argc, char** argv) {
                 break;
             case 'w':
                 window_length = atoi(optarg);
+                window_explicit = true;
                 break;
             case 'q':
                 quality_threshold = atof(optarg);
@@ -99,22 +115,29 @@ int main(int argc, char** argv) {
             case 't':
                 num_threads = atoi(optarg);
                 break;
+            case OPT_MEMORY_BUDGET:
+                memory_budget_raw = optarg;
+                break;
+            case OPT_DOCTOR:
+                run_doctor = true;
+                break;
+            case OPT_JSON:
+                doctor_json = true;
+                break;
             case 'v':
-                printf("%s\n", VERSION);
+                printf("kd-racon 0.1.0rc1 (PointerPol; upstream racon %s; SPOA SIMD: %s)\n",
+                       VERSION, spoa::ActiveSimdBackend());
                 exit(0);
             case 'h':
                 help();
                 exit(0);
 #ifdef CUDA_ENABLED
             case 'c':
-                //if option c encountered, cudapoa_batches initialized with a default value of 1.
                 cudapoa_batches = 1;
-                // next text entry is not an option, assuming it's the arg for option 'c'
                 if (optarg == NULL && argv[optind] != NULL
                     && argv[optind][0] != '-') {
                     cudapoa_batches = atoi(argv[optind++]);
                 }
-                // optional argument provided in the ususal way
                 if (optarg != NULL) {
                     cudapoa_batches = atoi(optarg);
                 }
@@ -122,10 +145,10 @@ int main(int argc, char** argv) {
             case 'b':
                 cuda_banded_alignment = true;
                 break;
-            case CUDAALIGNER_INPUT_CODE: // cudaaligner-batches
+            case CUDAALIGNER_INPUT_CODE:
                 cudaaligner_batches = atoi(optarg);
                 break;
-            case CUDAALIGNER_BAND_WIDTH_INPUT_CODE: // cudaaligner-band-width
+            case CUDAALIGNER_BAND_WIDTH_INPUT_CODE:
                 cudaaligner_band_width = atoi(optarg);
                 break;
 #endif
@@ -134,14 +157,56 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (run_doctor) {
+        auto host = racon::kd::CollectHostInfo();
+        racon::kd::PrintDoctorReport(host, memory_budget_raw, doctor_json);
+        return 0;
+    }
+
     for (int32_t i = optind; i < argc; ++i) {
         input_paths.emplace_back(argv[i]);
     }
 
     if (input_paths.size() < 3) {
-        fprintf(stderr, "[racon::] error: missing input file(s)!\n");
+        fprintf(stderr, "[kd-racon::] error: missing input file(s)!\n");
         help();
         exit(1);
+    }
+
+    uint32_t chunk_size_bytes = 1024u * 1024u * 1024u;
+    if (!memory_budget_raw.empty()) {
+        auto host = racon::kd::CollectHostInfo();
+        uint64_t budget_bytes = 0;
+        if (!racon::kd::ParseMemoryBudgetBytes(memory_budget_raw, host, &budget_bytes)) {
+            fprintf(stderr, "[kd-racon::budget] error: invalid --memory-budget '%s' (expected e.g. 512M, 2G, 4GiB, or auto)\n",
+                    memory_budget_raw.c_str());
+            exit(1);
+        }
+        auto plan = racon::kd::PlanMemoryBudget(
+            budget_bytes, input_paths[0], input_paths[1], input_paths[2],
+            num_threads, window_length, window_explicit);
+        chunk_size_bytes = plan.chunk_size_bytes;
+        const double budget_mib = static_cast<double>(plan.budget_bytes) / (1024.0 * 1024.0);
+        const double est_mib = static_cast<double>(plan.estimated_input_bytes) / (1024.0 * 1024.0);
+        const double chunk_mib = static_cast<double>(plan.chunk_size_bytes) / (1024.0 * 1024.0);
+        fprintf(stderr,
+                "[kd-racon::budget] budget=%.1f MiB, est_input=%.1f MiB, chunk=%.1f MiB, threads=%u->%u, window=%u->%u\n",
+                budget_mib, est_mib, chunk_mib, num_threads, plan.recommended_threads,
+                window_length, plan.recommended_window);
+        if (plan.input_exceeds_budget) {
+            fprintf(stderr,
+                    "[kd-racon::budget] warning: estimated resident input (%.1f MiB) exceeds budget (%.1f MiB); "
+                    "consider partitioning target contigs into smaller chunks.\n",
+                    est_mib, budget_mib);
+        }
+        if (plan.window_capped) {
+            fprintf(stderr,
+                    "[kd-racon::budget] warning: capped window length from %u to %u to fit tight budget; "
+                    "pass -w explicitly to override.\n",
+                    window_length, plan.recommended_window);
+        }
+        num_threads = plan.recommended_threads;
+        window_length = plan.recommended_window;
     }
 
     auto polisher = racon::createPolisher(input_paths[0], input_paths[1],
@@ -150,6 +215,7 @@ int main(int argc, char** argv) {
         error_threshold, trim, match, mismatch, gap, num_threads,
         cudapoa_batches, cuda_banded_alignment, cudaaligner_batches,
         cudaaligner_band_width);
+    polisher->set_chunk_size(chunk_size_bytes);
 
     polisher->initialize();
 
@@ -165,7 +231,7 @@ int main(int argc, char** argv) {
 
 void help() {
     printf(
-        "usage: racon [options ...] <sequences> <overlaps> <target sequences>\n"
+        "usage: kd-racon [options ...] <sequences> <overlaps> <target sequences>\n"
         "\n"
         "    #default output is stdout\n"
         "    <sequences>\n"
@@ -207,6 +273,11 @@ void help() {
         "        -t, --threads <int>\n"
         "            default: 1\n"
         "            number of threads\n"
+        "        --memory-budget <SIZE>\n"
+        "            advisory RAM budget (e.g. 256M, 2G, 4GiB, or auto)\n"
+        "            scales parser chunking and caps worker concurrency\n"
+        "        --doctor [--json]\n"
+        "            print host architecture, RAM, SPOA SIMD backend, and libdeflate status\n"
         "        --version\n"
         "            prints the version number\n"
         "        -h, --help\n"

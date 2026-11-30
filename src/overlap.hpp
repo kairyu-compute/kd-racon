@@ -31,7 +31,7 @@ class Sequence;
 
 class Overlap {
 public:
-    ~Overlap() = default;
+    virtual ~Overlap() = default;
 
     uint32_t q_id() const {
         return q_id_;

@@ -216,7 +216,9 @@ void Overlap::align_overlaps(const char* q, uint32_t q_length, const char* t, ui
         free(cigar);
     } else {
         fprintf(stderr, "[racon::Overlap::find_breaking_points] error: "
-                "edlib unable to align pair (%zu x %zu)!\n", q_id_, t_id_);
+                "edlib unable to align pair (%llu x %llu)!\n",
+                static_cast<unsigned long long>(q_id_),
+                static_cast<unsigned long long>(t_id_));
         exit(1);
     }
 

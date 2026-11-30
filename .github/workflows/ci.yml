@@ -1,0 +1,86 @@
+name: kd-racon CI
+
+on:
+  push:
+    branches:
+      - main
+      - "release/**"
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential cmake zlib1g-dev libdeflate-dev python3
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list cmake >/dev/null 2>&1 || brew install cmake
+          brew list libdeflate >/dev/null 2>&1 || brew install libdeflate
+
+      - name: Build stock racon 1.5.0 baseline from pinned upstream commit
+        run: |
+          mkdir -p /tmp/stock-racon-src
+          git archive a2cfcac281d312a73912a97d6d960404f516c389 | tar -x -C /tmp/stock-racon-src
+          cmake -S /tmp/stock-racon-src -B /tmp/stock-racon-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -Dracon_build_tests=OFF
+          cmake --build /tmp/stock-racon-build -j4
+          /tmp/stock-racon-build/bin/racon --version
+
+      - name: Build kd-racon 0.1.0rc1 with libdeflate and native SIMD
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKD_RACON_USE_LIBDEFLATE=ON
+          cmake --build build -j4
+          ./build/bin/kd-racon --version
+          ./build/bin/kd-racon --doctor --json
+
+      - name: Verify libdeflate linkage
+        run: |
+          if [ "$(uname -s)" = "Darwin" ]; then
+            otool -L ./build/bin/kd-racon
+            otool -L ./build/bin/kd-racon | grep -i deflate
+          else
+            ldd ./build/bin/kd-racon
+            ldd ./build/bin/kd-racon | grep -i deflate
+          fi
+
+      - name: Run differential parity, SIMD, BGZF, and memory-budget test suite
+        run: |
+          python3 tests/ci_kd_racon_parity.py \
+            --stock /tmp/stock-racon-build/bin/racon \
+            --kd-racon ./build/bin/kd-racon \
+            --test-data ./test/data \
+            --require-libdeflate
+
+      - name: Verify fallback build with KD_RACON_USE_LIBDEFLATE=OFF
+        run: |
+          cmake -S . -B build-zlib -DCMAKE_BUILD_TYPE=Release -DKD_RACON_USE_LIBDEFLATE=OFF
+          cmake --build build-zlib -j4
+          ./build-zlib/bin/kd-racon --doctor
+          python3 tests/ci_kd_racon_parity.py \
+            --stock /tmp/stock-racon-build/bin/racon \
+            --kd-racon ./build-zlib/bin/kd-racon \
+            --test-data ./test/data

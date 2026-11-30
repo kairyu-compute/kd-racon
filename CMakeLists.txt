@@ -1,10 +1,9 @@
-cmake_minimum_required(VERSION 3.11)
+cmake_minimum_required(VERSION 3.16)
 
-project(racon VERSION 1.5.0
-              LANGUAGES CXX
-              DESCRIPTION "Racon is a consensus module for de novo genome assembly.")
+project(kd_racon VERSION 1.5.0
+                 LANGUAGES C CXX
+                 DESCRIPTION "Kairyu-DNA kd-racon (PointerPol): ARM64 NEON SIMD consensus module derived from Racon 1.5.0.")
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -pedantic")
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -13,254 +12,110 @@ set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/lib)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR}/bin)
 
-include(FetchContent)
 include(GNUInstallDirs)
 
-if (CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
-  set(racon_main_project ON)
-endif ()
-option(racon_build_tests "Build unit tests" ${racon_main_project})
-option(racon_build_wrapper "Build wrapper" OFF)
-option(racon_enable_cuda "Build with NVIDIA CUDA support" OFF)
+option(KD_RACON_USE_LIBDEFLATE "Use libdeflate for accelerated gzip/BGZF reading when available" ON)
+option(KD_RACON_AVX2 "Enable AVX2 on x86_64 builds (default is portable SSE4.1)" OFF)
+option(KD_RACON_BUILD_RACON_ALIAS "Also build a racon executable alias alongside kd-racon" OFF)
 
-find_package(bioparser 3.0.15 QUIET)
-if (NOT bioparser_FOUND)
-  FetchContent_Declare(
-    bioparser
-    GIT_REPOSITORY https://github.com/rvaser/bioparser
-    GIT_TAG 3.0.15)
+find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
 
-  FetchContent_GetProperties(bioparser)
-  if (NOT bioparser_POPULATED)
-    FetchContent_Populate(bioparser)
-    add_subdirectory(
-      ${bioparser_SOURCE_DIR}
-      ${bioparser_BINARY_DIR}
-      EXCLUDE_FROM_ALL)
-  endif ()
-endif ()
-
-find_package(edlib 1.2.7 QUIET)
-if (NOT edlib_FOUND)
-  FetchContent_Declare(
-    edlib
-    GIT_REPOSITORY https://github.com/martinsos/edlib
-    GIT_TAG v1.2.7)
-
-  FetchContent_GetProperties(edlib)
-  if (NOT edlib_POPULATED)
-    FetchContent_Populate(edlib)
-    add_subdirectory(
-      ${edlib_SOURCE_DIR}
-      ${edlib_BINARY_DIR}
-      EXCLUDE_FROM_ALL)
-  endif ()
-endif ()
-
-find_package(spoa 4.0.8 QUIET)
-if (NOT spoa_FOUND)
-  FetchContent_Declare(
-    spoa
-    GIT_REPOSITORY https://github.com/rvaser/spoa
-    GIT_TAG 4.0.8)
-
-  FetchContent_GetProperties(spoa)
-  if (NOT spoa_POPULATED)
-    FetchContent_Populate(spoa)
-    add_subdirectory(
-      ${spoa_SOURCE_DIR}
-      ${spoa_BINARY_DIR}
-      EXCLUDE_FROM_ALL)
-  endif ()
-endif ()
-
-find_package(thread_pool 4.0.0 QUIET)
-if (NOT thread_pool_FOUND)
-  FetchContent_Declare(
-    thread_pool
-    GIT_REPOSITORY https://github.com/rvaser/thread_pool
-    GIT_TAG 4.0.0)
-
-  FetchContent_GetProperties(thread_pool)
-  if (NOT thread_pool_POPULATED)
-    FetchContent_Populate(thread_pool)
-    add_subdirectory(
-      ${thread_pool_SOURCE_DIR}
-      ${thread_pool_BINARY_DIR}
-      EXCLUDE_FROM_ALL)
-  endif ()
-endif ()
-
-if (racon_build_tests)
-  find_package(GTest 1.10.0 QUIET)
-  if (NOT GTest_FOUND)
-    FetchContent_Declare(
-      googletest
-      GIT_REPOSITORY https://github.com/google/googletest
-      GIT_TAG release-1.10.0)
-
-    FetchContent_GetProperties(googletest)
-    if (NOT googletest_POPULATED)
-      FetchContent_Populate(googletest)
-      add_subdirectory(
-        ${googletest_SOURCE_DIR}
-        ${googletest_BINARY_DIR}
-        EXCLUDE_FROM_ALL)
-      add_library(GTest::Main ALIAS gtest_main)
-    endif ()
-  endif ()
-endif ()
-
-if (racon_build_wrapper)
-  find_package(rampler 2.0.0 QUIET)
-  if (NOT rampler_FOUND)
-    FetchContent_Declare(
-      rampler
-      GIT_REPOSITORY https://github.com/rvaser/rampler
-      GIT_TAG 2.0.0)
-
-    FetchContent_GetProperties(rampler)
-    if (NOT rampler_POPULATED)
-      FetchContent_Populate(rampler)
-      add_subdirectory(
-        ${rampler_SOURCE_DIR}
-        ${rampler_BINARY_DIR})
-    endif ()
-  endif ()
-endif ()
-
-if (racon_enable_cuda)
-  find_package(CUDA 9.0 QUIET REQUIRED)
-  if (NOT ${CUDA_FOUND})
-    message(FATAL_ERROR "CUDA not detected on system. Please install")
+# Optional libdeflate detection (portable across Homebrew macOS and Ubuntu Linux)
+set(KD_RACON_LIBDEFLATE_FOUND OFF)
+if (KD_RACON_USE_LIBDEFLATE)
+  find_path(LIBDEFLATE_INCLUDE_DIR
+    NAMES libdeflate.h
+    PATHS /opt/homebrew/opt/libdeflate/include /opt/homebrew/include /usr/local/include /usr/include)
+  find_library(LIBDEFLATE_LIBRARY
+    NAMES deflate libdeflate
+    PATHS /opt/homebrew/opt/libdeflate/lib /opt/homebrew/lib /usr/local/lib /usr/lib)
+  if (LIBDEFLATE_INCLUDE_DIR AND LIBDEFLATE_LIBRARY)
+    set(KD_RACON_LIBDEFLATE_FOUND ON)
+    message(STATUS "kd-racon: found libdeflate (${LIBDEFLATE_LIBRARY})")
   else ()
-    message(STATUS "Using CUDA ${CUDA_VERSION} from ${CUDA_TOOLKIT_ROOT_DIR}")
-    set(CUDA_NVCC_FLAGS "${CUDA_NVCC_FLAGS} -lineinfo")
-  endif ()
-  if (DEFINED CLARAGENOMICSANALYSIS_SDK_PATH)
-    list(APPEND CMAKE_PREFIX_PATH "${CLARAGENOMICSANALYSIS_SDK_PATH}/cmake")
-    find_package(cudapoa REQUIRED)
-    find_package(cudaaligner REQUIRED)
-  elseif (DEFINED CLARAGENOMICSANALYSIS_SRC_PATH)
-    if (NOT TARGET cudapoa)
-      add_subdirectory(
-        ${CLARAGENOMICSANALYSIS_SRC_PATH}
-        ${CMAKE_CURRENT_BINARY_DIR}/GenomeWorks
-        EXCLUDE_FROM_ALL)
-    endif ()
-    if (NOT TARGET cudaaligner)
-      add_subdirectory(
-        ${CLARAGENOMICSANALYSIS_SRC_PATH}
-        ${CMAKE_CURRENT_BINARY_DIR}/GenomeWorks
-        EXCLUDE_FROM_ALL)
-    endif ()
-  else ()
-    FetchContent_Declare(
-      genomeworks
-      GIT_REPOSITORY https://github.com/clara-parabricks/GenomeWorks
-      GIT_TAG v0.5.3)
-
-    FetchContent_GetProperties(genomeworks)
-    if (NOT genomeworks_POPULATED)
-      FetchContent_Populate(genomeworks)
-      add_subdirectory(
-        ${genomeworks_SOURCE_DIR}
-        ${genomeworks_BINARY_DIR}
-        EXCLUDE_FROM_ALL)
-    endif ()
+    message(STATUS "kd-racon: libdeflate not found, using buffered zlib fallback")
   endif ()
 endif ()
 
-set(racon_sources
+# Portable SIMD compiler flags (zero -march=native, zero x86 flags on ARM64)
+set(KD_RACON_SIMD_FLAGS "")
+if (CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)")
+  message(STATUS "kd-racon: target ARM64 with native NEON SPOA SIMD (-O3)")
+elseif (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)")
+  if (KD_RACON_AVX2)
+    list(APPEND KD_RACON_SIMD_FLAGS -mavx2)
+    message(STATUS "kd-racon: target x86_64 with AVX2 SPOA SIMD")
+  else ()
+    list(APPEND KD_RACON_SIMD_FLAGS -msse4.1)
+    message(STATUS "kd-racon: target x86_64 with portable SSE4.1 SPOA SIMD")
+  endif ()
+endif ()
+
+# Vendored MIT edlib v1.2.7
+add_library(kd_edlib STATIC
+  third_party/edlib/edlib/src/edlib.cpp)
+target_include_directories(kd_edlib PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/edlib/edlib/include)
+target_compile_options(kd_edlib PRIVATE -O3)
+
+# Vendored MIT spoa 4.0.8 + native ARM64 NEON SIMD backend
+add_library(kd_spoa STATIC
+  third_party/spoa/src/alignment_engine.cpp
+  third_party/spoa/src/graph.cpp
+  third_party/spoa/src/simd_alignment_engine_dispatcher.cpp
+  third_party/spoa/src/sisd_alignment_engine.cpp)
+target_include_directories(kd_spoa PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/spoa/include)
+target_compile_options(kd_spoa PRIVATE -O3 -Wall -Wextra -pedantic ${KD_RACON_SIMD_FLAGS})
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  target_compile_options(kd_spoa PRIVATE -Wno-aligned-new -Wno-ignored-attributes)
+endif ()
+
+# Header-only vendored MIT bioparser 3.0.15 (with optional libdeflate) & thread_pool 4.0.0
+add_library(kd_bioparser INTERFACE)
+target_include_directories(kd_bioparser INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/bioparser/include)
+target_link_libraries(kd_bioparser INTERFACE ZLIB::ZLIB)
+if (KD_RACON_LIBDEFLATE_FOUND)
+  target_include_directories(kd_bioparser INTERFACE ${LIBDEFLATE_INCLUDE_DIR})
+  target_link_libraries(kd_bioparser INTERFACE ${LIBDEFLATE_LIBRARY})
+  target_compile_definitions(kd_bioparser INTERFACE KD_RACON_HAVE_LIBDEFLATE=1)
+endif ()
+
+add_library(kd_thread_pool INTERFACE)
+target_include_directories(kd_thread_pool INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/third_party/thread_pool/include)
+target_link_libraries(kd_thread_pool INTERFACE Threads::Threads)
+
+# Core racon library
+add_library(kd_racon_lib STATIC
   src/logger.cpp
   src/polisher.cpp
   src/overlap.cpp
   src/sequence.cpp
   src/window.cpp)
+target_include_directories(kd_racon_lib PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(kd_racon_lib PUBLIC
+  kd_bioparser
+  kd_edlib
+  kd_spoa
+  kd_thread_pool)
+target_compile_options(kd_racon_lib PRIVATE -O3 -Wall -Wextra -pedantic ${KD_RACON_SIMD_FLAGS})
 
-if (racon_enable_cuda)
-  include_directories(${PROJECT_SOURCE_DIR}/src)
-  list(APPEND racon_sources
-    src/cuda/cudapolisher.cpp
-    src/cuda/cudabatch.cpp
-    src/cuda/cudaaligner.cpp)
-
-  cuda_add_library(racon
-    ${racon_sources})
-
-  target_compile_definitions(racon
-    PRIVATE CUDA_ENABLED)
-else ()
-  add_library(racon
-    ${racon_sources})
-endif ()
-
-target_link_libraries(racon
-  bioparser::bioparser
-  edlib::edlib
-  spoa::spoa
-  thread_pool::thread_pool)
-
-if (racon_enable_cuda)
-  target_link_libraries(racon
-    cudapoa
-    cudaaligner)
-endif ()
-
-target_include_directories(racon PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
-
-add_executable(racon_exe
+# Main kd-racon executable
+add_executable(kd-racon
   src/main.cpp)
+target_link_libraries(kd-racon PRIVATE kd_racon_lib)
+target_compile_definitions(kd-racon PRIVATE VERSION="${PROJECT_VERSION}")
+target_compile_options(kd-racon PRIVATE -O3 -Wall -Wextra -pedantic ${KD_RACON_SIMD_FLAGS})
 
-target_link_libraries(racon_exe
-  racon)
+install(TARGETS kd-racon DESTINATION ${CMAKE_INSTALL_BINDIR})
 
-if (racon_enable_cuda)
-  target_compile_definitions(racon_exe
-    PRIVATE CUDA_ENABLED)
+if (KD_RACON_BUILD_RACON_ALIAS)
+  add_executable(racon_alias src/main.cpp)
+  target_link_libraries(racon_alias PRIVATE kd_racon_lib)
+  target_compile_definitions(racon_alias PRIVATE VERSION="${PROJECT_VERSION}")
+  set_target_properties(racon_alias PROPERTIES OUTPUT_NAME racon)
 endif ()
-
-target_compile_definitions(racon_exe PRIVATE VERSION="${PROJECT_VERSION}")
-set_property(TARGET racon_exe PROPERTY OUTPUT_NAME racon)
-
-install(TARGETS racon_exe DESTINATION ${CMAKE_INSTALL_BINDIR})
-
-if (racon_build_tests)
-  add_executable(racon_test
-    test/racon_test.cpp)
-
-  target_link_libraries(racon_test
-    racon
-    GTest::Main)
-
-  target_compile_definitions(racon_test
-    PRIVATE TEST_DATA="${PROJECT_SOURCE_DIR}/test/data/")
-
-  if (racon_enable_cuda)
-    target_compile_definitions(racon_test
-      PRIVATE CUDA_ENABLED)
-  endif ()
-endif()
-
-if (racon_build_wrapper)
-  set(racon_path ${PROJECT_BINARY_DIR}/bin/racon)
-  set(rampler_path ${PROJECT_BINARY_DIR}/_deps/rampler-build/bin/rampler)
-  if (racon_enable_cuda)
-    set(racon_wrapper_enable_cuda True)
-  else ()
-    set(racon_wrapper_enable_cuda False)
-  endif ()
-  configure_file(${PROJECT_SOURCE_DIR}/scripts/racon_wrapper.py
-    ${PROJECT_BINARY_DIR}/${CMAKE_FILES_DIRECTORY}/racon_wrapper)
-  file(COPY ${PROJECT_BINARY_DIR}/${CMAKE_FILES_DIRECTORY}/racon_wrapper
-    DESTINATION ${PROJECT_BINARY_DIR}/bin
-    FILE_PERMISSIONS OWNER_READ OWNER_EXECUTE GROUP_READ GROUP_EXECUTE
-    WORLD_READ WORLD_EXECUTE)
-endif()
-
-# Add Debian packaging
-SET(CPACK_GENERATOR "DEB")
-SET(CPACK_DEBIAN_PACKAGE_MAINTAINER "Robert Vaser")
-set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-include(CPack)

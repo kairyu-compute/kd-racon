@@ -172,7 +172,7 @@ Polisher::Polisher(std::unique_ptr<bioparser::Parser<Sequence>> sparser,
         tparser_(std::move(tparser)), type_(type), quality_threshold_(
         quality_threshold), error_threshold_(error_threshold), trim_(trim),
         alignment_engines_(), sequences_(), dummy_quality_(window_length, '!'),
-        window_length_(window_length), windows_(),
+        window_length_(window_length), chunk_size_(kChunkSize), windows_(),
         thread_pool_(std::make_shared<thread_pool::ThreadPool>(num_threads)),
         logger_(new Logger()) {
 
@@ -226,7 +226,7 @@ void Polisher::initialize() {
     sparser_->Reset();
     while (true) {
         uint64_t l = sequences_.size();
-        auto reads = sparser_->Parse(kChunkSize);
+        auto reads = sparser_->Parse(chunk_size_);
         if (reads.empty()) {
           break;
         }
@@ -311,7 +311,7 @@ void Polisher::initialize() {
     oparser_->Reset();
     uint64_t c = 0;
     while (true) {
-        auto overlaps_chunk = oparser_->Parse(kChunkSize);
+        auto overlaps_chunk = oparser_->Parse(chunk_size_);
         if (overlaps_chunk.empty()) {
           break;
         }

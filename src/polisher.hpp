@@ -56,6 +56,12 @@ public:
     virtual void polish(std::vector<std::unique_ptr<Sequence>>& dst,
         bool drop_unpolished_sequences);
 
+    void set_chunk_size(uint32_t chunk_size_bytes) {
+        if (chunk_size_bytes > 0) {
+            chunk_size_ = chunk_size_bytes;
+        }
+    }
+
     friend std::unique_ptr<Polisher> createPolisher(const std::string& sequences_path,
         const std::string& overlaps_path, const std::string& target_path,
         PolisherType type, uint32_t window_length, double quality_threshold,
@@ -89,6 +95,7 @@ protected:
     std::string dummy_quality_;
 
     uint32_t window_length_;
+    uint32_t chunk_size_;
     std::vector<std::shared_ptr<Window>> windows_;
 
     std::shared_ptr<thread_pool::ThreadPool> thread_pool_;
