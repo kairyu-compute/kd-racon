@@ -239,9 +239,9 @@ inline BudgetPlan PlanMemoryBudget(
   plan.estimated_input_bytes = tgt_est * 2ULL + seq_est * 2ULL + ovl_est;
 
   // Losslessly shrink parser chunk size (stock uses 1 GiB) so reading stays within budget.
-  const uint64_t min_chunk = 8ULL * 1024ULL * 1024ULL;
-  const uint64_t max_chunk = 1024ULL * 1024ULL * 1024ULL;
-  const uint64_t scaled_chunk = std::max(min_chunk, std::min(max_chunk, budget_bytes / 8ULL));
+  const uint64_t min_chunk = UINT64_C(8) * 1024 * 1024;
+  const uint64_t max_chunk = UINT64_C(1024) * 1024 * 1024;
+  const uint64_t scaled_chunk = std::max<uint64_t>(min_chunk, std::min<uint64_t>(max_chunk, budget_bytes / UINT64_C(8)));
   plan.chunk_size_bytes = static_cast<uint32_t>(scaled_chunk);
 
   // Estimate per-thread SPOA DP scratch: ~16 MiB at w=500, scaling quadratically with w.
